@@ -112,42 +112,7 @@ namespace Emby.Server.Implementations.Library
         }
 
         private static int SpanishRank(MediaStream stream, bool spain)
-        {
-            var language = stream.Language?.Replace('_', '-').ToLowerInvariant() ?? string.Empty;
-            if (language is "es-es" or "spa-es")
-            {
-                return spain ? 3 : 1;
-            }
-
-            if (language is "es-419" or "spa-419" or "es-mx" or "es-ar" or "es-cl" or "es-co" or "es-pe"
-                or "es-uy" or "es-ve" or "es-bo" or "es-cr" or "es-cu" or "es-do" or "es-ec" or "es-gt"
-                or "es-hn" or "es-ni" or "es-pa" or "es-pr" or "es-py" or "es-sv" or "es-us")
-            {
-                return spain ? 1 : 3;
-            }
-
-            if (language is not ("spa" or "es" or "esp") && !IsLanguageUndefined(language))
-            {
-                return 0;
-            }
-
-            var title = stream.Title?.Replace('_', '-').ToLowerInvariant() ?? string.Empty;
-            if (title.Contains("latin", StringComparison.Ordinal) || title.Contains("méxico", StringComparison.Ordinal)
-                || title.Contains("mexic", StringComparison.Ordinal) || title.Contains("es-419", StringComparison.Ordinal)
-                || title.Contains("es-mx", StringComparison.Ordinal))
-            {
-                return spain ? 1 : 3;
-            }
-
-            if (title.Contains("castell", StringComparison.Ordinal) || title.Contains("castilian", StringComparison.Ordinal)
-                || title.Contains("españa", StringComparison.Ordinal) || title.Contains("spain", StringComparison.Ordinal)
-                || title.Contains("es-es", StringComparison.Ordinal) || title.Contains("spanish (european)", StringComparison.Ordinal))
-            {
-                return spain ? 3 : 1;
-            }
-
-            return IsLanguageUndefined(language) ? 0 : 2;
-        }
+            => Jellyfin.Netfluis.SpanishAudio.Rank(stream.Language, stream.Title, spain);
 
         public static int? GetDefaultSubtitleStreamIndex(
             IEnumerable<MediaStream> streams,

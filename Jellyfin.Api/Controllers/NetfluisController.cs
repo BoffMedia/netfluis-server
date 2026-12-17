@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -14,9 +15,11 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 
 namespace Jellyfin.Api.Controllers;
 
@@ -73,6 +76,72 @@ public class NetfluisController : BaseJellyfinApiController
         return new OkObjectResult(groups.ToArray());
     }
 
+    /// <summary>Returns the current server-wide scan and its findings.</summary>
+    /// <returns>Scan status.</returns>
+    [HttpGet("Integrity")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public IActionResult GetIntegrity() => new OkObjectResult(MediaIntegrity.Status());
+
+    /// <summary>Stops the current scan.</summary>
+    /// <returns>Current status.</returns>
+    [HttpPost("Integrity/Stop")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public IActionResult StopIntegrity()
+    {
+        MediaIntegrity.Stop();
+        return new OkObjectResult(MediaIntegrity.Status());
+    }
+
+    /// <summary>Starts a read-only media check.</summary>
+    /// <param name="mode">Check duplicates, suspects, all or a single item.</param>
+    /// <param name="itemId">Library item for a single-file check.</param>
+    /// <param name="encoder">Server encoder.</param>
+    /// <param name="lifetime">Server shutdown signal.</param>
+    /// <param name="cancellationToken">Request cancellation.</param>
+    /// <returns>Scan status.</returns>
+    [HttpPost("Integrity")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<IActionResult> StartIntegrity(
+        [FromQuery] string mode,
+        [FromQuery] Guid? itemId,
+        [FromServices] IMediaEncoder encoder,
+        [FromServices] IHostApplicationLifetime lifetime,
+        CancellationToken cancellationToken)
+    {
+        if (mode is not ("all" or "suspects" or "duplicates" or "item") || (mode == "item" && !itemId.HasValue))
+        {
+            return BadRequest();
+        }
+
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var query = db.BaseItems.AsNoTracking().Where(i => !i.IsVirtualItem && i.Path != null
+            && (i.Type == typeof(Episode).FullName || i.Type == typeof(Movie).FullName));
+        if (mode == "item")
+        {
+            query = query.Where(i => i.Id == itemId);
+        }
+        else if (mode == "suspects")
+        {
+            query = query.Where(i => i.RunTimeTicks == null || i.RunTimeTicks <= 0
+                || !i.MediaStreams!.Any(s => s.StreamType == MediaStreamTypeEntity.Video)
+                || !i.MediaStreams!.Any(s => s.StreamType == MediaStreamTypeEntity.Audio));
+        }
+
+        var paths = await query.OrderBy(i => i.Path).Select(i => new { i.Id, i.Path }).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var files = paths.DistinctBy(i => i.Path).Select(i => new MediaIntegrity.Target(i.Id, i.Path!, Path.GetFileName(i.Path!))).ToList();
+        if (mode == "item" && files.Count == 0)
+        {
+            return NotFound();
+        }
+
+        if (!MediaIntegrity.Start(files, mode, encoder.EncoderPath, lifetime.ApplicationStopping))
+        {
+            return Conflict();
+        }
+
+        return new OkObjectResult(MediaIntegrity.Status());
+    }
+
     /// <summary>Checks indexed library metadata for possible issues.</summary>
     /// <param name="cancellationToken">Request cancellation.</param>
     /// <returns>Summary and findings without filesystem paths.</returns>
@@ -85,7 +154,7 @@ public class NetfluisController : BaseJellyfinApiController
             && (i.Type == typeof(Episode).FullName || i.Type == typeof(Movie).FullName));
         var items = await media.Select(i => new
         {
-            i.Id, i.Name, i.SeriesId, i.SeriesName, i.ParentIndexNumber, i.IndexNumber, i.ProductionYear, i.RunTimeTicks,
+            i.Id, i.Path, i.Name, i.SeriesId, i.SeriesName, i.ParentIndexNumber, i.IndexNumber, i.ProductionYear, i.RunTimeTicks,
             Range = i.Data != null && i.Data.Contains("IndexNumberEnd") ? i.Data : null,
             Video = i.MediaStreams!.Any(s => s.StreamType == MediaStreamTypeEntity.Video)
         }).ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -93,17 +162,32 @@ public class NetfluisController : BaseJellyfinApiController
             .Select(s => new { s.ItemId, s.Language, s.Title }).ToListAsync(cancellationToken).ConfigureAwait(false);
         var audio = tracks.ToLookup(t => t.ItemId, t => SpanishAudio.Rank(t.Language, t.Title, true));
         var issues = new List<object>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in items)
+        var identified = items.Select(i =>
+        {
+            var parsed = i.SeriesId.HasValue && i.ParentIndexNumber != 0 && i.Range is null
+                ? EpisodeIdentity.Parse(i.Path!) : null;
+            if (parsed.HasValue && parsed.Value.Season == 1 && i.ParentIndexNumber is > 1 and not (19 or 20))
+            {
+                parsed = (i.ParentIndexNumber.Value, parsed.Value.Number);
+            }
+
+            return new
+            {
+                i.Id, i.Name, i.Path, i.SeriesId, i.SeriesName, i.ProductionYear, i.Video, i.RunTimeTicks, i.Range,
+                ParentIndexNumber = parsed?.Season ?? i.ParentIndexNumber,
+                IndexNumber = parsed?.Number ?? i.IndexNumber,
+                Changed = parsed.HasValue && (parsed.Value.Number != i.IndexNumber || parsed.Value.Season != i.ParentIndexNumber)
+            };
+        }).ToList();
+        foreach (var item in identified)
         {
             var name = item.SeriesId.HasValue
                 ? $"{item.SeriesName} · S{item.ParentIndexNumber:D2}E{item.IndexNumber:D2} · {item.Name}"
                 : $"{item.Name} ({item.ProductionYear})";
             var id = item.Id.ToString("N");
-            var key = item.SeriesId.HasValue ? $"{item.SeriesId}/{item.ParentIndexNumber}/{item.IndexNumber}" : name;
-            if ((!item.SeriesId.HasValue || item.IndexNumber.HasValue) && !seen.Add(key))
+            if (item.Changed)
             {
-                issues.Add(new { Kind = "duplicate", Name = name, Id = id });
+                issues.Add(new { Kind = "number", Name = $"{item.SeriesName} · S{item.ParentIndexNumber:D2}E{item.IndexNumber:D2} ← {Path.GetFileName(item.Path)}", Id = id });
             }
 
             var rank = audio[item.Id].DefaultIfEmpty(-1).Max();
@@ -117,7 +201,7 @@ public class NetfluisController : BaseJellyfinApiController
             }
         }
 
-        foreach (var season in items.Where(i => i.SeriesId.HasValue && i.ParentIndexNumber > 0 && i.IndexNumber > 0)
+        foreach (var season in identified.Where(i => i.SeriesId.HasValue && i.ParentIndexNumber > 0 && i.IndexNumber > 0)
                      .GroupBy(i => (i.SeriesId, i.ParentIndexNumber)))
         {
             var previous = 0;

@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Emby.Server.Implementations/Library/EpisodeIdentity.cs" Link="Helpers/EpisodeIdentity.cs" />
     <Compile Include="../Emby.Server.Implementations/Library/SpanishAudio.cs" Link="Helpers/SpanishAudio.cs" />
     <PackageReference Include="Microsoft.AspNetCore.Authorization" />
     <PackageReference Include="Microsoft.Extensions.Http" />

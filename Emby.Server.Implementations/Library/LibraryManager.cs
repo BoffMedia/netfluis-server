@@ -3320,6 +3320,16 @@ namespace Emby.Server.Implementations.Library
             if (episode.IsFileProtocol)
             {
                 episodeInfo = resolver.Resolve(episode.Path, isFolder, null, null, isAbsoluteNaming);
+                if (!isFolder && episodeInfo?.EndingEpisodeNumber is null && episode.ParentIndexNumber != 0
+                    && Jellyfin.Netfluis.EpisodeIdentity.Parse(episode.Path) is { } identity)
+                {
+                    episodeInfo ??= new EpisodeInfo(episode.Path);
+                    episodeInfo.EpisodeNumber = identity.Number;
+                    episodeInfo.SeasonNumber = identity.Season == 1 && episode.ParentIndexNumber is > 1 and not (19 or 20)
+                        ? episode.ParentIndexNumber : identity.Season;
+                    episodeInfo.IsByDate = false;
+                }
+
                 // Resolve from parent folder if it's not the Season folder
                 var parent = episode.GetParent();
                 if (episodeInfo is null && parent.GetType() == typeof(Folder))

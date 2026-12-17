@@ -25,7 +25,128 @@ namespace Emby.Server.Implementations.Library
                 }
             }
 
+            if (UsesPriority(preferredLanguages))
+            {
+                return sortedStreams.OrderByDescending(stream => Priority(stream, preferredLanguages)).FirstOrDefault()?.Index;
+            }
+
             return sortedStreams.FirstOrDefault()?.Index;
+        }
+
+        private static bool UsesPriority(IReadOnlyList<string> languages)
+            => languages.Count > 1 || (languages.Count == 1 && languages[0] is "es-ES" or "es-419" or "original" or "default");
+
+        // Explicit choices outrank inferred regional fallbacks, regardless of file order.
+        private static int Priority(MediaStream stream, IReadOnlyList<string> languages)
+        {
+            var fallback = 0;
+            for (var i = 0; i < languages.Count; i++)
+            {
+                var code = languages[i];
+                if (code is "es-ES" or "es-419")
+                {
+                    var rank = SpanishRank(stream, code == "es-ES");
+                    if (rank != 3)
+                    {
+                        fallback = Math.Max(fallback, rank);
+                        continue;
+                    }
+                }
+                else if (code == "original")
+                {
+                    if (stream.Title?.Contains("original", StringComparison.OrdinalIgnoreCase) != true)
+                    {
+                        continue;
+                    }
+                }
+                else if (code == "default")
+                {
+                    if (!stream.IsDefault)
+                    {
+                        continue;
+                    }
+                }
+                else if (!string.Equals(stream.Language, code, StringComparison.OrdinalIgnoreCase)
+                    && !(code == "spa" && SpanishRank(stream, true) > 0))
+                {
+                    continue;
+                }
+
+                return 10 + languages.Count - i;
+            }
+
+            return fallback;
+        }
+
+        private static bool Forced(MediaStream stream)
+            => stream.IsForced || stream.Title?.Contains("forzad", StringComparison.OrdinalIgnoreCase) == true
+                || stream.Title?.Contains("forced", StringComparison.OrdinalIgnoreCase) == true;
+
+        private static IEnumerable<MediaStream> OrderedSubtitles(
+            IEnumerable<MediaStream> streams,
+            IReadOnlyList<string> languages,
+            SubtitlePlaybackMode mode,
+            string audioLanguage)
+        {
+            var ranked = streams.Where(s => s.Type == MediaStreamType.Subtitle)
+                .Select(s => (Stream: s, Rank: Priority(s, languages)))
+                .OrderByDescending(x => x.Rank)
+                .ThenByDescending(x => x.Stream.IsDefault)
+                .ThenByDescending(x => x.Stream.IsExternal)
+                .ToList();
+
+            if (mode == SubtitlePlaybackMode.Default)
+            {
+                return ranked.Where(x => x.Stream.IsDefault || x.Stream.IsExternal || Forced(x.Stream)).Select(x => x.Stream);
+            }
+
+            var forced = ranked.Where(x => Forced(x.Stream) && (x.Rank > 0 || IsLanguageUndefined(x.Stream.Language)))
+                .Select(x => x.Stream);
+            var understood = Priority(new MediaStream { Language = audioLanguage }, languages) > 0;
+            if (mode == SubtitlePlaybackMode.OnlyForced || (mode == SubtitlePlaybackMode.Smart && understood))
+            {
+                return forced;
+            }
+
+            return ranked.Where(x => x.Rank > 0 && !Forced(x.Stream)).Select(x => x.Stream).Concat(forced);
+        }
+
+        private static int SpanishRank(MediaStream stream, bool spain)
+        {
+            var language = stream.Language?.Replace('_', '-').ToLowerInvariant() ?? string.Empty;
+            if (language is "es-es" or "spa-es")
+            {
+                return spain ? 3 : 1;
+            }
+
+            if (language is "es-419" or "spa-419" or "es-mx" or "es-ar" or "es-cl" or "es-co" or "es-pe"
+                or "es-uy" or "es-ve" or "es-bo" or "es-cr" or "es-cu" or "es-do" or "es-ec" or "es-gt"
+                or "es-hn" or "es-ni" or "es-pa" or "es-pr" or "es-py" or "es-sv" or "es-us")
+            {
+                return spain ? 1 : 3;
+            }
+
+            if (language is not ("spa" or "es" or "esp") && !IsLanguageUndefined(language))
+            {
+                return 0;
+            }
+
+            var title = stream.Title?.Replace('_', '-').ToLowerInvariant() ?? string.Empty;
+            if (title.Contains("latin", StringComparison.Ordinal) || title.Contains("méxico", StringComparison.Ordinal)
+                || title.Contains("mexic", StringComparison.Ordinal) || title.Contains("es-419", StringComparison.Ordinal)
+                || title.Contains("es-mx", StringComparison.Ordinal))
+            {
+                return spain ? 1 : 3;
+            }
+
+            if (title.Contains("castell", StringComparison.Ordinal) || title.Contains("castilian", StringComparison.Ordinal)
+                || title.Contains("españa", StringComparison.Ordinal) || title.Contains("spain", StringComparison.Ordinal)
+                || title.Contains("es-es", StringComparison.Ordinal) || title.Contains("spanish (european)", StringComparison.Ordinal))
+            {
+                return spain ? 3 : 1;
+            }
+
+            return IsLanguageUndefined(language) ? 0 : 2;
         }
 
         public static int? GetDefaultSubtitleStreamIndex(
@@ -37,6 +158,11 @@ namespace Emby.Server.Implementations.Library
             if (mode == SubtitlePlaybackMode.None)
             {
                 return null;
+            }
+
+            if (UsesPriority(preferredLanguages))
+            {
+                return OrderedSubtitles(streams, preferredLanguages, mode, audioTrackLanguage).FirstOrDefault()?.Index;
             }
 
             // Sort in the following order: Default > No tag > Forced
@@ -102,6 +228,17 @@ namespace Emby.Server.Implementations.Library
         {
             if (mode == SubtitlePlaybackMode.None)
             {
+                return;
+            }
+
+            if (UsesPriority(preferredLanguages))
+            {
+                var score = streams.Count;
+                foreach (var candidate in OrderedSubtitles(streams, preferredLanguages, mode, audioTrackLanguage))
+                {
+                    candidate.Score = score--;
+                }
+
                 return;
             }
 

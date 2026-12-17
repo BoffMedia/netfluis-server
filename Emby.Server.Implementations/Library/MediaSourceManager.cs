@@ -381,6 +381,15 @@ namespace Emby.Server.Implementations.Library
                 return [];
             }
 
+            if (language.Contains(',', StringComparison.Ordinal))
+            {
+                return language.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Take(4)
+                    .SelectMany(NormalizeLanguage)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+
             var culture = _localizationManager.FindLanguageInfo(language);
             if (culture is not null)
             {

@@ -34,7 +34,7 @@ namespace Emby.Server.Implementations.Library
         }
 
         private static bool UsesPriority(IReadOnlyList<string> languages)
-            => languages.Count > 1 || (languages.Count == 1 && languages[0] is "es-ES" or "es-419" or "original" or "default");
+            => languages.Count > 1 || (languages.Count == 1 && languages[0] is "es-ES" or "es-419" or "original" or "OriginalLanguage" or "default");
 
         // Explicit choices outrank inferred regional fallbacks, regardless of file order.
         private static int Priority(MediaStream stream, IReadOnlyList<string> languages)
@@ -52,9 +52,9 @@ namespace Emby.Server.Implementations.Library
                         continue;
                     }
                 }
-                else if (code == "original")
+                else if (code is "original" or "OriginalLanguage")
                 {
-                    if (stream.Title?.Contains("original", StringComparison.OrdinalIgnoreCase) != true)
+                    if (!stream.IsOriginal && stream.Title?.Contains("original", StringComparison.OrdinalIgnoreCase) != true)
                     {
                         continue;
                     }

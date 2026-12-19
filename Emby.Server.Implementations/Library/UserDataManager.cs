@@ -484,7 +484,13 @@ namespace Emby.Server.Implementations.Library
                     if (durationSeconds < _config.Configuration.MinResumeDurationSeconds)
                     {
                         positionTicks = 0;
-                        data.Played = playedToCompletion = true;
+
+                        // Netfluis: a short-form episode counts as watched only past MaxResumePct or
+                        // once the client reaches its ending and marks it; leaving early keeps it unwatched.
+                        if (!Jellyfin.Netfluis.ShortFormSeries.IsShortFormEpisode(item))
+                        {
+                            data.Played = playedToCompletion = true;
+                        }
                     }
                 }
             }

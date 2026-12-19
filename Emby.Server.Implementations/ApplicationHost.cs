@@ -636,6 +636,8 @@ namespace Emby.Server.Implementations
 
             serviceCollection.AddSingleton<IMediaSegmentManager, MediaSegmentManager>();
             serviceCollection.AddSingleton<IMediaSegmentProvider, Jellyfin.Netfluis.FixedEndingSegmentProvider>();
+            // Registered here, not in Startup, so the change ships in this assembly alone.
+            serviceCollection.AddHostedService<Jellyfin.Netfluis.ShortFormEpisodeAddedHandler>();
         }
 
         /// <summary>

@@ -14,8 +14,10 @@ namespace Jellyfin.Netfluis;
 /// Gives a short-form episode its ending segment as soon as it enters the library, instead of
 /// waiting up to 12 h for the media segment scan, so a new episode skips its ending on the first play.
 /// </summary>
-public sealed class ShortFormEpisodeAddedHandler : IHostedService
+public sealed class ShortFormEpisodeAddedHandler : IHostedService, IDisposable
 {
+    // A first scan adds hundreds of episodes at once: probe two at a time.
+    private readonly SemaphoreSlim _probes = new(2);
     private readonly ILibraryManager _libraryManager;
     private readonly IMediaSegmentManager _mediaSegmentManager;
     private readonly ILogger<ShortFormEpisodeAddedHandler> _logger;
@@ -47,6 +49,9 @@ public sealed class ShortFormEpisodeAddedHandler : IHostedService
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
+    public void Dispose() => _probes.Dispose();
+
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)
     {
         var item = e.Item;
@@ -60,6 +65,15 @@ public sealed class ShortFormEpisodeAddedHandler : IHostedService
         {
             try
             {
+                await _probes.WaitAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            try
+            {
                 var libraryOptions = _libraryManager.GetLibraryOptions(item);
                 await _mediaSegmentManager.RunSegmentPluginProviders(item, libraryOptions, false, CancellationToken.None).ConfigureAwait(false);
             }
@@ -68,6 +82,10 @@ public sealed class ShortFormEpisodeAddedHandler : IHostedService
 #pragma warning restore CA1031
             {
                 _logger.LogError(ex, "Could not create the ending segment of new episode {Path}", item.Path);
+            }
+            finally
+            {
+                _probes.Release();
             }
         });
     }

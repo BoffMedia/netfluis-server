@@ -61,9 +61,19 @@ public sealed class FixedEndingSegmentProvider : IMediaSegmentProvider
 
         // Measured on every pass, so a replaced file gets its segment corrected.
         var audioLength = await ProbeAudioLengthAsync(item.Path, cancellationToken).ConfigureAwait(false);
-        if (audioLength is null && item.RunTimeTicks is long runTimeTicks)
+        if (audioLength is null)
         {
-            audioLength = TimeSpan.FromTicks(runTimeTicks);
+            // A failed probe must not replace a measured ending with one from the container length,
+            // which runs long on files with longer subtitles. Only a never-measured episode uses it.
+            if (request.ExistingSegments.Count > 0)
+            {
+                return request.ExistingSegments;
+            }
+
+            if (item.RunTimeTicks is long runTimeTicks)
+            {
+                audioLength = TimeSpan.FromTicks(runTimeTicks);
+            }
         }
 
         var ending = audioLength is null ? null : ShortFormSeries.EndingFor(audioLength.Value);
@@ -114,6 +124,8 @@ public sealed class FixedEndingSegmentProvider : IMediaSegmentProvider
         try
         {
             process.Start();
+            // A read blocked on a stalled file does not see the token: end the process instead.
+            using var registration = timeout.Token.Register(() => TryKill(process));
             var output = await process.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             return ShortFormSeries.ParseAudioLength(output);
